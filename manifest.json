@@ -1,0 +1,14 @@
+{
+  "name": "Systemd Services",
+  "version": "v1.0.0",
+  "description": "Inspect and manage systemd service units from RaspAP.",
+  "author": "Systemd Services contributors",
+  "plugin_uri": "https://github.com/Pitus660/SystemdServices",
+  "plugin_docs": "https://github.com/Pitus660/SystemdServices#readme",
+  "license": "GPL-3.0-only",
+  "namespace": "RaspAP\\Plugins\\SystemdServices",
+  "default_locale": "en_US",
+  "icon": "fas fa-sliders",
+  "install_path": "plugins",
+  "manifest_version": "1.0"
+}

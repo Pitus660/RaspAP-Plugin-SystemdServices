@@ -1,0 +1,122 @@
+<?php
+
+declare(strict_types=1);
+
+namespace RaspAP\Plugins\SystemdServices;
+
+use Closure;
+use RuntimeException;
+
+final class Systemd
+{
+    public const OPERATIONS = [
+        'start' => 'Start',
+        'stop' => 'Stop',
+        'restart' => 'Restart',
+        'enable' => 'Enable at boot',
+        'disable' => 'Disable at boot',
+    ];
+
+    private const ALLOWLIST = '/etc/raspap-systemd-services/units.allowlist';
+    private const UNIT_NAME = '/\A[a-zA-Z0-9][a-zA-Z0-9_.-]*(?:@[a-zA-Z0-9_][a-zA-Z0-9_.-]*)?\.service\z/';
+    private const SYSTEMCTL = '/usr/bin/systemctl';
+    private Closure $run;
+
+    public function __construct(?Closure $run = null)
+    {
+        $this->run = $run ?? static function (int $timeout, array $arguments): array {
+            if (!is_callable('exec')) {
+                return [126, ['The PHP exec function is disabled.']];
+            }
+            $command = array_merge(['/usr/bin/timeout', '--kill-after=1s', "{$timeout}s"], $arguments);
+            exec('LC_ALL=C SYSTEMD_COLORS=0 ' . implode(' ', array_map('escapeshellarg', $command)) . ' 2>&1', $output, $code);
+            return [$code, $output];
+        };
+    }
+
+    public function inventory(): array
+    {
+        $command = [self::SYSTEMCTL, '--system', '--no-pager', '--no-legend', '--full', '--type=service'];
+        $files = $this->list(array_merge($command, ['list-unit-files']));
+        $loaded = $this->list(array_merge($command, ['--plain', '--all', 'list-units']));
+        $units = [];
+        foreach ($files as $line) {
+            $fields = preg_split('/\s+/', trim($line), 3);
+            if (count($fields) >= 2 && str_ends_with($fields[0], '.service')) {
+                $units[$fields[0]] = ['boot' => $fields[1], 'active' => 'not loaded', 'sub' => '', 'description' => ''];
+            }
+        }
+        foreach ($loaded as $line) {
+            $fields = preg_split('/\s+/', trim($line), 5);
+            if (count($fields) < 4 || !str_ends_with($fields[0], '.service')) {
+                continue;
+            }
+            [$name, $load, $active, $sub] = $fields;
+            $units[$name] = [
+                'boot' => $units[$name]['boot'] ?? '',
+                'active' => $active,
+                'sub' => $sub,
+                'description' => $fields[4] ?? '',
+                'load' => $load,
+            ];
+        }
+        uksort($units, 'strnatcasecmp');
+        return $units;
+    }
+
+    public function allowlist(): array
+    {
+        $units = [];
+        $lines = is_readable(self::ALLOWLIST) ? file(self::ALLOWLIST, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) : [];
+        foreach ($lines ?: [] as $line) {
+            $unit = trim($line);
+            if (preg_match(self::UNIT_NAME, $unit)) {
+                $units[$unit] = true;
+            }
+        }
+        return $units;
+    }
+
+    public function change(string $unit, string $operation, array $allowlist): array
+    {
+        if (!isset($allowlist[$unit], self::OPERATIONS[$operation]) || !preg_match(self::UNIT_NAME, $unit)) {
+            return [126, ['This service or action is not allowed.']];
+        }
+        return ($this->run)(12, [
+            '/usr/bin/sudo', '-n', self::SYSTEMCTL, '--system', '--no-ask-password', '--no-pager', $operation, '--', $unit,
+        ]);
+    }
+
+    public static function actionsFor(array $unit): array
+    {
+        $actions = [];
+        $active = $unit['active'];
+        $boot = $unit['boot'];
+        $canStart = ($unit['load'] ?? 'loaded') === 'loaded' && !in_array($boot, ['masked', 'masked-runtime'], true);
+        if ($canStart && in_array($active, ['inactive', 'failed', 'not loaded'], true)) {
+            $actions[] = 'start';
+        }
+        if (in_array($active, ['active', 'activating', 'reloading', 'refreshing'], true)) {
+            $actions[] = 'stop';
+            if ($canStart && $active === 'active') {
+                $actions[] = 'restart';
+            }
+        }
+        if (in_array($boot, ['disabled', 'enabled-runtime', 'linked', 'linked-runtime', 'indirect'], true)) {
+            $actions[] = 'enable';
+        } elseif ($boot === 'enabled') {
+            $actions[] = 'disable';
+        }
+        return $actions;
+    }
+
+    private function list(array $command): array
+    {
+        [$code, $lines] = ($this->run)(4, $command);
+        if ($code !== 0) {
+            $details = trim(implode(' ', $lines));
+            throw new RuntimeException('Could not read the systemd service inventory.' . ($details === '' ? '' : ' ' . substr($details, 0, 300)));
+        }
+        return $lines;
+    }
+}
