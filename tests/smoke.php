@@ -36,6 +36,7 @@ namespace RaspAP\Tokens {
 namespace {
     use RaspAP\Plugins\SystemdServices\Systemd;
     use RaspAP\Plugins\SystemdServices\SystemdServices;
+    use RaspAP\Plugins\SystemdServices\PluginSettings;
     use RaspAP\UI\Sidebar;
 
     require_once __DIR__ . '/../SystemdServices.php';
@@ -68,7 +69,7 @@ namespace {
         if (in_array('/usr/bin/journalctl', $command, true)) {
             return [0, [
                 '{"__REALTIME_TIMESTAMP":"1700000000000000","MESSAGE":"Older message"}',
-                '{"__REALTIME_TIMESTAMP":"1700000001000000","MESSAGE":"Latest message\\ncontinued"}',
+                '{"__REALTIME_TIMESTAMP":"1700000001000000","PRIORITY":"4","MESSAGE":"Latest message\\ncontinued"}',
             ]];
         }
         return [0, []];
@@ -91,8 +92,10 @@ namespace {
     check($systemd->change('alpha.service', 'edit', $approved)[0] !== 0, 'Unapproved actions must be rejected.');
     check($systemd->change('*.service', 'stop', ['*.service' => true])[0] !== 0, 'Patterns must never become writable units.');
     check(count($calls) === 3, 'Rejected requests must not invoke a command.');
-    check($systemd->journal('alpha.service', 1, $approved) === "2023-11-14 22:13:21 UTC  Latest message\ncontinued", 'The limit must count journal entries rather than lines of text.');
-    check($calls[3] === [5, ['/usr/bin/sudo', '-n', '/usr/bin/journalctl', '--no-pager', '--quiet', '--output=json', '--output-fields=MESSAGE', '--lines=500', '--unit', 'alpha.service']], 'The journal command must match the exact sudoers entry.');
+    check($systemd->journal('alpha.service', 1, $approved) === [[
+        'timestamp' => 1700000001000, 'priority' => 4, 'message' => "Latest message\ncontinued",
+    ]], 'The journal must expose the timestamp, severity and full message for each entry.');
+    check($calls[3] === [5, ['/usr/bin/sudo', '-n', '/usr/bin/journalctl', '--no-pager', '--quiet', '--output=json', '--output-fields=MESSAGE,PRIORITY', '--lines=500', '--unit', 'alpha.service']], 'The journal command must match the exact sudoers entry.');
     foreach ([['bravo.service', 1], ['alpha.service', 501]] as [$unit, $limit]) {
         try {
             $systemd->journal($unit, $limit, $approved);
@@ -102,6 +105,16 @@ namespace {
         }
     }
     check(count($calls) === 4, 'Invalid journal requests must not invoke journalctl.');
+    $settings = PluginSettings::fromForm(['title' => ' Radio ', 'services' => ['alpha.service']], $approved);
+    check($settings === ['title' => 'Radio', 'services' => ['alpha.service']], 'Settings must preserve the chosen label and services.');
+    check(PluginSettings::selected(['services' => []], $approved) === [], 'An empty saved selection must stay empty.');
+    check(PluginSettings::selected($settings, []) === [], 'A service removed from the host allowlist must lose access.');
+    try {
+        PluginSettings::fromForm(['services' => ['bravo.service']], $approved);
+        throw new LogicException('Settings accepted a service outside the host allowlist.');
+    } catch (RuntimeException $exception) {
+        check(str_contains($exception->getMessage(), 'approved by the host'), 'Unexpected settings validation error.');
+    }
 
     define('RASPI_AUTH_ENABLED', false);
     define('RASPI_MONITOR_ENABLED', false);
@@ -121,7 +134,8 @@ namespace {
     $data = [
         'route' => 'plugin__SystemdServices', 'canView' => true, 'canControl' => true, 'message' => null,
         'error' => null, 'units' => $units, 'allowlist' => $approved, 'query' => '', 'tab' => 'managed',
-        'position' => 1, 'pages' => 1, 'count' => count($units),
+        'position' => 1, 'pages' => 1, 'count' => count($units), 'settings' => ['title' => null],
+        'hostAllowlist' => $approved, 'canSaveSettings' => true, 'review' => null,
     ];
     $html = $plugin->renderTemplate('main', $data);
     check(str_contains($html, 'Bravo &lt;service&gt;'), 'Service descriptions must be HTML-escaped.');
@@ -129,6 +143,7 @@ namespace {
     check(str_contains($html, 'value="disable"'), 'The active service should expose a separate disable action.');
     check(!str_contains($html, 'value="bravo.service"'), 'No controls should be rendered for unapproved services.');
     check(str_contains($html, 'data-journal-unit="alpha.service"') && !str_contains($html, 'data-journal-unit="bravo.service"'), 'Only approved services may expose log controls.');
+    check(!str_contains($html, '<summary'), 'The row actions must be visible without expanding a menu.');
     $system = $plugin->renderTemplate('main', array_replace($data, ['tab' => 'system']));
     check(str_contains($system, 'Bravo &lt;service&gt;') && !str_contains($system, 'data-journal-unit='), 'The system tab must show inventory without management controls.');
     $about = $plugin->renderTemplate('main', array_replace($data, ['tab' => 'about', 'versions' => [
@@ -136,5 +151,10 @@ namespace {
     ]]));
     check(str_contains($about, '1.0.0') && str_contains($about, '1.1.0'), 'About must display both versions.');
     check(str_contains($about, 'value="update" class="btn btn-primary">Update plugin'), 'A newer version must enable the update button for administrators.');
+    $custom = $plugin->renderTemplate('main', array_replace($data, ['tab' => 'settings', 'settings' => $settings]));
+    check(str_contains($custom, '>Radio</a>') && str_contains($custom, '>System</a>') && str_contains($custom, '>Settings</a>'), 'The four tabs must preserve the custom label and concise defaults.');
+    check(str_contains($custom, 'value="review-settings"') && !str_contains($custom, 'value="save-settings"'), 'The first step must only allow review.');
+    $review = $plugin->renderTemplate('main', array_replace($data, ['tab' => 'settings', 'review' => ['settings' => $settings, 'token' => 'review-token']]));
+    check(str_contains($review, 'alert-warning') && str_contains($review, 'name="acknowledge"') && str_contains($review, 'value="review-token"'), 'Saving must present the warning and require acknowledgement.');
     echo "Systemd Services smoke checks passed.\n";
 }

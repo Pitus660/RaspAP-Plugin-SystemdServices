@@ -8,6 +8,7 @@ usage() {
 source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 allowlist_dir=/etc/raspap-systemd-services
 allowlist_path=$allowlist_dir/units.allowlist
+settings_dir=/var/lib/raspap-systemd-services
 sudoers_path=/etc/sudoers.d/091_raspap_systemd_services
 systemctl_path=/usr/bin/systemctl
 update_helper=/usr/local/libexec/raspap-systemd-services-update
@@ -48,6 +49,10 @@ if [[ $source_dir -ef $plugin_dir || -L $plugin_dir ]]; then
     echo 'Clone the source outside the RaspAP web root and run the installer from that clone.' >&2
     exit 1
 fi
+if [[ -L $settings_dir ]]; then
+    echo 'The plugin settings directory must not be a symbolic link.' >&2
+    exit 1
+fi
 if [[ -z $allowlist ]]; then
     allowlist=$source_dir/config/units.example
     if [[ -f $allowlist_path ]]; then allowlist=$allowlist_path; fi
@@ -85,7 +90,7 @@ while IFS= read -r unit; do
         printf 'www-data ALL=(root) NOPASSWD: %s --system --no-ask-password --no-pager %s -- %s\n' \
             "$systemctl_path" "$action" "$unit" >> "$sudoers_stage"
     done
-    printf 'www-data ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --quiet --output=json --output-fields=MESSAGE --lines=500 --unit %s\n' \
+    printf 'www-data ALL=(root) NOPASSWD: /usr/bin/journalctl --no-pager --quiet --output=json --output-fields=MESSAGE\\,PRIORITY --lines=500 --unit %s\n' \
         "$unit" >> "$sudoers_stage"
 done < "$allowlist_stage"
 
@@ -94,6 +99,7 @@ chmod 0644 "$allowlist_stage"
 chmod 0440 "$sudoers_stage"
 visudo -cf "$sudoers_stage"
 
+install -d -o root -g www-data -m 2770 "$settings_dir"
 install -D -o root -g root -m 0755 "$source_dir/libexec/update.sh" "$update_helper"
 "$update_helper" --install-local "$source_dir"
 install -D -o root -g root -m 0644 "$source_dir/libexec/loader.php" "$plugin_dir/SystemdServices.php"

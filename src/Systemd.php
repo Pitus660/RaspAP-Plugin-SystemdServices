@@ -91,17 +91,23 @@ final class Systemd
         ]);
     }
 
-    public function journal(string $unit, int $count, array $allowlist): string
+    public function journal(string $unit, int $count, array $allowlist): array
     {
         if (!isset($allowlist[$unit]) || !preg_match(self::UNIT_NAME, $unit)
             || $count < 1 || $count > self::MAX_LOG_ENTRIES) {
             throw new RuntimeException('This service or log limit is not allowed.');
         }
 
-        [$code, $lines] = ($this->run)(5, [
+        $command = [
             '/usr/bin/sudo', '-n', '/usr/bin/journalctl', '--no-pager', '--quiet', '--output=json',
-            '--output-fields=MESSAGE', '--lines=' . self::MAX_LOG_ENTRIES, '--unit', $unit,
-        ]);
+            '--output-fields=MESSAGE,PRIORITY', '--lines=' . self::MAX_LOG_ENTRIES, '--unit', $unit,
+        ];
+        [$code, $lines] = ($this->run)(5, $command);
+        if ($code !== 0 && str_starts_with($lines[0] ?? '', 'sudo:')) {
+            // Version 1.1 grants access to MESSAGE only until the installer refreshes sudoers.
+            $command[6] = '--output-fields=MESSAGE';
+            [$code, $lines] = ($this->run)(5, $command);
+        }
         if ($code !== 0) {
             throw new RuntimeException('Could not read the journal. ' . substr(implode(' ', $lines), 0, 300));
         }
@@ -113,10 +119,14 @@ final class Systemd
                 continue;
             }
             $timestamp = (int) ($entry['__REALTIME_TIMESTAMP'] ?? 0);
-            $message = is_string($entry['MESSAGE'] ?? null) ? $entry['MESSAGE'] : '[Non-text or oversized journal entry]';
-            $entries[] = gmdate('Y-m-d H:i:s', intdiv($timestamp, 1000000)) . ' UTC  ' . $message;
+            $priority = filter_var($entry['PRIORITY'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0, 'max_range' => 7]]);
+            $entries[] = [
+                'timestamp' => $timestamp > 0 ? intdiv($timestamp, 1000) : null,
+                'priority' => $priority === false ? null : $priority,
+                'message' => is_string($entry['MESSAGE'] ?? null) ? $entry['MESSAGE'] : '[Non-text or oversized journal entry]',
+            ];
         }
-        return implode("\n", $entries);
+        return $entries;
     }
 
     public static function actionsFor(array $unit): array

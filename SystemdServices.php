@@ -22,6 +22,7 @@ final class SystemdServices implements PluginInterface
 {
     private const ROUTE = 'plugin__SystemdServices';
     private const PAGE_SIZE = 30;
+    private const SETTINGS_REVIEW = 'systemd_services_settings_review';
 
     public function initialize(Sidebar $sidebar): void
     {
@@ -44,9 +45,13 @@ final class SystemdServices implements PluginInterface
         $message = null;
         $error = null;
         $units = [];
-        $allowlist = $canView ? $systemd->allowlist() : [];
+        $hostAllowlist = $canView ? $systemd->allowlist() : [];
+        $settings = PluginSettings::load();
+        $allowlist = PluginSettings::selected($settings, $hostAllowlist);
+        $canSaveSettings = $canControl && PluginSettings::isWritable();
+        $review = null;
         $tab = $_GET['tab'] ?? 'managed';
-        if (!in_array($tab, ['managed', 'system', 'about'], true)) {
+        if (!in_array($tab, ['managed', 'system', 'settings', 'about'], true)) {
             $tab = 'managed';
         }
         if (($_SERVER['REQUEST_METHOD'] ?? '') === 'GET' && isset($_GET['journal'])) {
@@ -59,12 +64,39 @@ final class SystemdServices implements PluginInterface
                 $message = ['danger', 'The action was not authorized.'];
             } elseif ($tab === 'about' && ($_POST['operation'] ?? null) === 'update') {
                 $message = Updates::install();
+            } elseif ($tab === 'settings') {
+                try {
+                    if (!$canSaveSettings) {
+                        throw new RuntimeException('Run the plugin installer to enable saving settings.');
+                    }
+                    if (($_POST['operation'] ?? null) === 'review-settings') {
+                        $candidate = PluginSettings::fromForm($_POST, $hostAllowlist);
+                        $review = ['settings' => $candidate, 'token' => bin2hex(random_bytes(24)), 'expires' => time() + 300];
+                        $_SESSION[self::SETTINGS_REVIEW] = $review;
+                    } elseif (($_POST['operation'] ?? null) === 'save-settings' && ($_POST['acknowledge'] ?? null) === '1') {
+                        $pending = $_SESSION[self::SETTINGS_REVIEW] ?? null;
+                        $token = $_POST['review_token'] ?? null;
+                        if ($pending === null || $pending['expires'] < time() || !is_string($token) || !hash_equals($pending['token'], $token)) {
+                            throw new RuntimeException('The settings review has expired. Review your changes again.');
+                        }
+                        $candidate = PluginSettings::fromForm($pending['settings'], $hostAllowlist);
+                        PluginSettings::save($candidate);
+                        unset($_SESSION[self::SETTINGS_REVIEW]);
+                        $settings = $candidate;
+                        $allowlist = PluginSettings::selected($settings, $hostAllowlist);
+                        $message = ['success', 'Settings saved.'];
+                    } else {
+                        throw new RuntimeException('Review the settings and acknowledge the warning before saving.');
+                    }
+                } catch (RuntimeException $exception) {
+                    $message = ['danger', $exception->getMessage()];
+                }
             } elseif ($tab === 'managed') {
                 $message = $this->handleOperation($systemd, $allowlist);
             }
         }
         $versions = $canView && $tab === 'about' ? Updates::info() : null;
-        if ($canView && $tab !== 'about') {
+        if ($canView && in_array($tab, ['managed', 'system'], true)) {
             try {
                 $units = $systemd->inventory();
             } catch (RuntimeException $exception) {
@@ -73,10 +105,11 @@ final class SystemdServices implements PluginInterface
         }
 
         $query = is_string($_GET['q'] ?? null) ? trim(substr($_GET['q'], 0, 120)) : '';
-        $managedOnly = $tab === 'managed';
-        $units = array_filter($units, static function (array $unit, string $name) use ($query, $managedOnly, $allowlist): bool {
-            return (!$managedOnly || isset($allowlist[$name]))
-                && ($query === '' || stripos($name, $query) !== false || stripos($unit['description'], $query) !== false);
+        if ($tab === 'managed') {
+            $units = array_intersect_key($units, $allowlist);
+        }
+        $units = array_filter($units, static function (array $unit, string $name) use ($query): bool {
+            return $query === '' || stripos($name, $query) !== false || stripos($unit['description'], $query) !== false;
         }, ARRAY_FILTER_USE_BOTH);
         $count = count($units);
         $pages = max(1, (int) ceil($count / self::PAGE_SIZE));
@@ -86,7 +119,7 @@ final class SystemdServices implements PluginInterface
 
         echo $this->renderTemplate('main', compact(
             'route', 'canView', 'canControl', 'message', 'error', 'units', 'allowlist',
-            'query', 'tab', 'versions', 'position', 'pages', 'count'
+            'query', 'tab', 'versions', 'position', 'pages', 'count', 'hostAllowlist', 'settings', 'canSaveSettings', 'review'
         ));
         return true;
     }
@@ -112,7 +145,7 @@ final class SystemdServices implements PluginInterface
             if (!$canControl || !is_string($unit) || $count === false) {
                 throw new RuntimeException('This service or log limit is not allowed.');
             }
-            $result = ['logs' => $systemd->journal($unit, $count, $allowlist)];
+            $result = ['entries' => $systemd->journal($unit, $count, $allowlist)];
         } catch (RuntimeException $exception) {
             $result = ['error' => $exception->getMessage()];
         }
@@ -139,5 +172,71 @@ final class SystemdServices implements PluginInterface
             return ['danger', "$label failed for $unit.", substr(implode("\n", $output), 0, 1500)];
         }
         return ['success', "$label completed for $unit."];
+    }
+}
+
+final class PluginSettings
+{
+    private const DIRECTORY = '/var/lib/raspap-systemd-services';
+    private const FILE = self::DIRECTORY . '/settings.json';
+
+    public static function load(): array
+    {
+        if (!is_file(self::FILE)) {
+            return ['title' => null, 'services' => null];
+        }
+        $data = json_decode((string) @file_get_contents(self::FILE), true);
+        return [
+            'title' => is_string($data['title'] ?? null) ? $data['title'] : null,
+            'services' => is_array($data['services'] ?? null) ? array_values(array_filter($data['services'], 'is_string')) : [],
+        ];
+    }
+
+    public static function selected(array $settings, array $hostAllowlist): array
+    {
+        return $settings['services'] === null ? $hostAllowlist : array_intersect_key($hostAllowlist, array_flip($settings['services']));
+    }
+
+    public static function isWritable(): bool
+    {
+        return is_dir(self::DIRECTORY) && is_writable(self::DIRECTORY);
+    }
+
+    public static function fromForm(array $input, array $hostAllowlist): array
+    {
+        $title = is_string($input['title'] ?? null) ? trim($input['title']) : '';
+        if ($title !== '' && !preg_match('/\A[^\p{C}]{1,40}\z/u', $title)) {
+            throw new RuntimeException('The tab name must contain at most 40 printable characters.');
+        }
+
+        $services = $input['services'] ?? [];
+        if (!is_array($services) || count($services) > count($hostAllowlist)) {
+            throw new RuntimeException('The selected services are invalid.');
+        }
+        foreach ($services as $unit) {
+            if (!is_string($unit) || !isset($hostAllowlist[$unit])) {
+                throw new RuntimeException('Only services approved by the host administrator can be selected.');
+            }
+        }
+        return ['title' => $title === '' ? null : $title, 'services' => array_values(array_unique($services))];
+    }
+
+    public static function save(array $settings): void
+    {
+        $temporary = @tempnam(self::DIRECTORY, '.settings-');
+        if ($temporary === false) {
+            throw new RuntimeException('Could not write settings. Check the settings directory permissions.');
+        }
+        try {
+            $json = json_encode($settings, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+            if (dirname($temporary) !== self::DIRECTORY || @file_put_contents($temporary, $json) !== strlen($json)
+                || !@rename($temporary, self::FILE)) {
+                throw new RuntimeException('Could not save settings. Check the settings directory permissions.');
+            }
+        } finally {
+            if (is_file($temporary)) {
+                @unlink($temporary);
+            }
+        }
     }
 }
