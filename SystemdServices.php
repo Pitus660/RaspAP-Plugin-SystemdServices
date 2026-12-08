@@ -49,6 +49,8 @@ final class SystemdServices implements PluginInterface
         $settings = PluginSettings::load();
         $allowlist = PluginSettings::selected($settings, $hostAllowlist);
         $canSaveSettings = $canControl && PluginSettings::isWritable();
+        $canAddServices = $canSaveSettings && Systemd::canAddServices();
+        $newService = '';
         $review = null;
         $tab = $_GET['tab'] ?? 'managed';
         if (!in_array($tab, ['managed', 'system', 'settings', 'about'], true)) {
@@ -71,7 +73,15 @@ final class SystemdServices implements PluginInterface
                     }
                     if (($_POST['operation'] ?? null) === 'review-settings') {
                         $candidate = PluginSettings::fromForm($_POST, $hostAllowlist);
-                        $review = ['settings' => $candidate, 'token' => bin2hex(random_bytes(24)), 'expires' => time() + 300];
+                        $newService = is_string($_POST['new_service'] ?? null) ? trim($_POST['new_service']) : '';
+                        $addition = null;
+                        if ($newService !== '') {
+                            if (!$canAddServices) {
+                                throw new RuntimeException('Run the plugin installer to enable adding services.');
+                            }
+                            $addition = $systemd->findInstalled($newService);
+                        }
+                        $review = ['settings' => $candidate, 'addition' => $addition, 'token' => bin2hex(random_bytes(24)), 'expires' => time() + 300];
                         $_SESSION[self::SETTINGS_REVIEW] = $review;
                     } elseif (($_POST['operation'] ?? null) === 'save-settings' && ($_POST['acknowledge'] ?? null) === '1') {
                         $pending = $_SESSION[self::SETTINGS_REVIEW] ?? null;
@@ -80,11 +90,21 @@ final class SystemdServices implements PluginInterface
                             throw new RuntimeException('The settings review has expired. Review your changes again.');
                         }
                         $candidate = PluginSettings::fromForm($pending['settings'], $hostAllowlist);
+                        $addition = $pending['addition'] ?? null;
+                        if ($addition !== null) {
+                            if (!isset($hostAllowlist[$addition])) {
+                                $systemd->addService($addition);
+                                $hostAllowlist = $systemd->allowlist();
+                            }
+                            $candidate = PluginSettings::fromForm([
+                                'services' => array_values(array_unique([...$candidate['services'], $addition])),
+                            ], $hostAllowlist);
+                        }
                         PluginSettings::save($candidate);
                         unset($_SESSION[self::SETTINGS_REVIEW]);
                         $settings = $candidate;
                         $allowlist = PluginSettings::selected($settings, $hostAllowlist);
-                        $message = ['success', 'Settings saved.'];
+                        $message = ['success', $addition === null ? 'Settings saved.' : "$addition was added to Managed."];
                     } else {
                         throw new RuntimeException('Review the settings and acknowledge the warning before saving.');
                     }
@@ -119,7 +139,7 @@ final class SystemdServices implements PluginInterface
 
         echo $this->renderTemplate('main', compact(
             'route', 'canView', 'canControl', 'message', 'error', 'units', 'allowlist',
-            'query', 'tab', 'versions', 'position', 'pages', 'count', 'hostAllowlist', 'settings', 'canSaveSettings', 'review'
+            'query', 'tab', 'versions', 'position', 'pages', 'count', 'hostAllowlist', 'canSaveSettings', 'canAddServices', 'newService', 'review'
         ));
         return true;
     }
@@ -183,11 +203,10 @@ final class PluginSettings
     public static function load(): array
     {
         if (!is_file(self::FILE)) {
-            return ['title' => null, 'services' => null];
+            return ['services' => null];
         }
         $data = json_decode((string) @file_get_contents(self::FILE), true);
         return [
-            'title' => is_string($data['title'] ?? null) ? $data['title'] : null,
             'services' => is_array($data['services'] ?? null) ? array_values(array_filter($data['services'], 'is_string')) : [],
         ];
     }
@@ -204,11 +223,6 @@ final class PluginSettings
 
     public static function fromForm(array $input, array $hostAllowlist): array
     {
-        $title = is_string($input['title'] ?? null) ? trim($input['title']) : '';
-        if ($title !== '' && !preg_match('/\A[^\p{C}]{1,40}\z/u', $title)) {
-            throw new RuntimeException('The tab name must contain at most 40 printable characters.');
-        }
-
         $services = $input['services'] ?? [];
         if (!is_array($services) || count($services) > count($hostAllowlist)) {
             throw new RuntimeException('The selected services are invalid.');
@@ -218,7 +232,7 @@ final class PluginSettings
                 throw new RuntimeException('Only services approved by the host administrator can be selected.');
             }
         }
-        return ['title' => $title === '' ? null : $title, 'services' => array_values(array_unique($services))];
+        return ['services' => array_values(array_unique($services))];
     }
 
     public static function save(array $settings): void

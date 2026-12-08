@@ -21,6 +21,7 @@ final class Systemd
     private const ALLOWLIST = '/etc/raspap-systemd-services/units.allowlist';
     private const UNIT_NAME = '/\A[a-zA-Z0-9][a-zA-Z0-9_.-]*(?:@[a-zA-Z0-9_][a-zA-Z0-9_.-]*)?\.service\z/';
     private const SYSTEMCTL = '/usr/bin/systemctl';
+    private const SERVICE_ACCESS = '/usr/local/libexec/raspap-systemd-services-access';
     private Closure $run;
 
     public function __construct(?Closure $run = null)
@@ -28,13 +29,14 @@ final class Systemd
         $this->run = $run ?? self::runCommand(...);
     }
 
-    public static function runCommand(int $timeout, array $arguments): array
+    public static function runCommand(int $timeout, array $arguments, ?string $input = null): array
     {
         if (!is_callable('exec')) {
             return [126, ['The PHP exec function is disabled.']];
         }
         $command = array_merge(['/usr/bin/timeout', '--kill-after=1s', "{$timeout}s"], $arguments);
-        exec('LC_ALL=C SYSTEMD_COLORS=0 ' . implode(' ', array_map('escapeshellarg', $command)) . ' 2>&1', $output, $code);
+        $prefix = $input === null ? '' : '/usr/bin/printf %s ' . escapeshellarg($input) . ' | ';
+        exec($prefix . 'LC_ALL=C SYSTEMD_COLORS=0 ' . implode(' ', array_map('escapeshellarg', $command)) . ' 2>&1', $output, $code);
         return [$code, $output];
     }
 
@@ -79,6 +81,55 @@ final class Systemd
             }
         }
         return $units;
+    }
+
+    public static function canAddServices(): bool
+    {
+        return is_executable(self::SERVICE_ACCESS);
+    }
+
+    public function findInstalled(string $input): string
+    {
+        $unit = trim($input);
+        if (!str_ends_with($unit, '.service')) {
+            $unit .= '.service';
+        }
+        if (strlen($unit) > 255 || !preg_match(self::UNIT_NAME, $unit)) {
+            throw new RuntimeException('Enter an exact systemd service name, such as example.service.');
+        }
+        [$code, $lines] = ($this->run)(4, [
+            self::SYSTEMCTL, '--system', '--no-pager', 'show', '--property=Id,LoadState,FragmentPath', '--', $unit,
+        ]);
+        $properties = [];
+        foreach ($lines as $line) {
+            $pair = explode('=', $line, 2);
+            if (count($pair) === 2) {
+                $properties[$pair[0]] = $pair[1];
+            }
+        }
+        $canonical = $properties['Id'] ?? '';
+        if (($properties['LoadState'] ?? '') === 'not-found') {
+            throw new RuntimeException("Service not found: $unit.");
+        }
+        if ($code !== 0) {
+            throw new RuntimeException("Could not look up $unit in systemd. " . substr(implode(' ', $lines), 0, 250));
+        }
+        if (($properties['LoadState'] ?? '') !== 'loaded' || ($properties['FragmentPath'] ?? '') === ''
+            || !preg_match(self::UNIT_NAME, $canonical)) {
+            throw new RuntimeException("$unit does not have a loaded system service file that can be added.");
+        }
+        return $canonical;
+    }
+
+    public function addService(string $unit): void
+    {
+        if (!preg_match(self::UNIT_NAME, $unit)) {
+            throw new RuntimeException('Invalid service name.');
+        }
+        [$code, $output] = ($this->run)(10, ['/usr/bin/sudo', '-n', self::SERVICE_ACCESS], $unit . "\n");
+        if ($code !== 0) {
+            throw new RuntimeException('Could not add the service. ' . substr(implode(' ', $output), 0, 400));
+        }
     }
 
     public function change(string $unit, string $operation, array $allowlist): array

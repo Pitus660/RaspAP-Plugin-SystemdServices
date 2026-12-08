@@ -49,7 +49,7 @@ namespace {
     }
 
     $calls = [];
-    $systemd = new Systemd(static function (int $timeout, array $command) use (&$calls): array {
+    $systemd = new Systemd(static function (int $timeout, array $command, ?string $input = null) use (&$calls): array {
         $calls[] = [$timeout, $command];
         if (in_array('list-unit-files', $command, true)) {
             return [0, [
@@ -71,6 +71,14 @@ namespace {
                 '{"__REALTIME_TIMESTAMP":"1700000000000000","MESSAGE":"Older message"}',
                 '{"__REALTIME_TIMESTAMP":"1700000001000000","PRIORITY":"4","MESSAGE":"Latest message\\ncontinued"}',
             ]];
+        }
+        if (in_array('show', $command, true)) {
+            return end($command) === 'alias.service'
+                ? [0, ['Id=bravo.service', 'LoadState=loaded', 'FragmentPath=/usr/lib/systemd/system/bravo.service']]
+                : [1, ['LoadState=not-found']];
+        }
+        if (in_array('/usr/local/libexec/raspap-systemd-services-access', $command, true)) {
+            check($input === "bravo.service\n", 'Only the reviewed unit may be passed to the host helper.');
         }
         return [0, []];
     });
@@ -105,8 +113,16 @@ namespace {
         }
     }
     check(count($calls) === 4, 'Invalid journal requests must not invoke journalctl.');
-    $settings = PluginSettings::fromForm(['title' => ' Radio ', 'services' => ['alpha.service']], $approved);
-    check($settings === ['title' => 'Radio', 'services' => ['alpha.service']], 'Settings must preserve the chosen label and services.');
+    check($systemd->findInstalled('alias') === 'bravo.service', 'Lookup must accept a name without the suffix and use the canonical systemd unit.');
+    try {
+        $systemd->findInstalled('missing.service');
+        throw new LogicException('A missing service was accepted.');
+    } catch (RuntimeException $exception) {
+        check(str_contains($exception->getMessage(), 'Service not found'), 'Missing services must give a clear error.');
+    }
+    $systemd->addService('bravo.service');
+    $settings = PluginSettings::fromForm(['services' => ['alpha.service']], $approved);
+    check($settings === ['services' => ['alpha.service']], 'Settings must preserve the chosen services.');
     check(PluginSettings::selected(['services' => []], $approved) === [], 'An empty saved selection must stay empty.');
     check(PluginSettings::selected($settings, []) === [], 'A service removed from the host allowlist must lose access.');
     try {
@@ -134,8 +150,8 @@ namespace {
     $data = [
         'route' => 'plugin__SystemdServices', 'canView' => true, 'canControl' => true, 'message' => null,
         'error' => null, 'units' => $units, 'allowlist' => $approved, 'query' => '', 'tab' => 'managed',
-        'position' => 1, 'pages' => 1, 'count' => count($units), 'settings' => ['title' => null],
-        'hostAllowlist' => $approved, 'canSaveSettings' => true, 'review' => null,
+        'position' => 1, 'pages' => 1, 'count' => count($units),
+        'hostAllowlist' => $approved, 'canSaveSettings' => true, 'canAddServices' => true, 'review' => null, 'newService' => '',
     ];
     $html = $plugin->renderTemplate('main', $data);
     check(str_contains($html, 'Bravo &lt;service&gt;'), 'Service descriptions must be HTML-escaped.');
@@ -151,10 +167,12 @@ namespace {
     ]]));
     check(str_contains($about, '1.0.0') && str_contains($about, '1.1.0'), 'About must display both versions.');
     check(str_contains($about, 'value="update" class="btn btn-primary">Update plugin'), 'A newer version must enable the update button for administrators.');
-    $custom = $plugin->renderTemplate('main', array_replace($data, ['tab' => 'settings', 'settings' => $settings]));
-    check(str_contains($custom, '>Radio</a>') && str_contains($custom, '>System</a>') && str_contains($custom, '>Settings</a>'), 'The four tabs must preserve the custom label and concise defaults.');
+    $custom = $plugin->renderTemplate('main', array_replace($data, ['tab' => 'settings']));
+    check(str_contains($custom, '>Managed</a>') && str_contains($custom, '>System</a>') && str_contains($custom, '>Settings</a>'), 'The four tabs must keep their fixed labels.');
+    check(str_contains($custom, 'name="new_service"') && !str_contains($custom, 'name="title"'), 'Settings must allow adding a service and omit the tab name field.');
     check(str_contains($custom, 'value="review-settings"') && !str_contains($custom, 'value="save-settings"'), 'The first step must only allow review.');
-    $review = $plugin->renderTemplate('main', array_replace($data, ['tab' => 'settings', 'review' => ['settings' => $settings, 'token' => 'review-token']]));
+    $review = $plugin->renderTemplate('main', array_replace($data, ['tab' => 'settings', 'review' => ['settings' => $settings, 'addition' => 'bravo.service', 'token' => 'review-token']]));
     check(str_contains($review, 'alert-warning') && str_contains($review, 'name="acknowledge"') && str_contains($review, 'value="review-token"'), 'Saving must present the warning and require acknowledgement.');
+    check(str_contains($review, 'Adding <strong>bravo.service</strong>'), 'The warning must name the service being added.');
     echo "Systemd Services smoke checks passed.\n";
 }

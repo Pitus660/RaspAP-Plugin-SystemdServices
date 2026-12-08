@@ -14,4 +14,5 @@ jobs:
       - run: php tests/smoke.php
       - run: bash -n install.sh
       - run: bash -n libexec/update.sh
+      - run: bash -n libexec/service-access.sh
       - run: node --check assets/journal.js

@@ -43,7 +43,7 @@ $bootLabels = [
       <p class="mb-0">Enable RaspAP authentication and sign in to view system services.</p>
     <?php else: ?>
       <nav class="nav nav-tabs mb-3" aria-label="Systemd Services">
-        <?php foreach (['managed' => $settings['title'] ?? 'Managed', 'system' => 'System', 'about' => 'About', 'settings' => 'Settings'] as $name => $label): ?>
+        <?php foreach (['managed' => 'Managed', 'system' => 'System', 'about' => 'About', 'settings' => 'Settings'] as $name => $label): ?>
           <a class="nav-link<?= $tab === $name ? ' active' : '' ?>"<?= $tab === $name ? ' aria-current="page"' : '' ?> href="<?= $escape($route . '?tab=' . $name) ?>"><?= $escape($label) ?></a>
         <?php endforeach; ?>
       </nav>
@@ -83,16 +83,23 @@ $bootLabels = [
           <p class="alert alert-info"><?= $canControl ? 'Run the plugin installer to enable saving settings.' : 'Only an administrator can edit settings.' ?></p>
         <?php endif; ?>
         <?php if ($review !== null): ?>
-          <?php $next = $review['settings']; ?>
+          <?php
+          $addition = $review['addition'];
+          $services = $review['settings']['services'];
+          if ($addition !== null && !in_array($addition, $services, true)) {
+              $services[] = $addition;
+          }
+          ?>
           <div class="alert alert-warning" role="alert">
             <h2 class="h6">Confirm changes</h2>
-            <p class="mb-0">Selected units can be started, stopped, restarted and configured to launch at boot from RaspAP. A service action can interrupt access to the router.</p>
+            <?php if ($addition !== null): ?>
+              <p>Adding <strong><?= $escape($addition) ?></strong> lets RaspAP administrators view its logs, start it, stop it, restart it or change its startup settings.</p>
+            <?php endif; ?>
+            <p class="mb-0">Service actions can interrupt networking or access to the router. Saving this list does not start or stop services.</p>
           </div>
           <dl>
-            <dt>Tab name</dt>
-            <dd><?= $escape($next['title'] ?? 'Managed') ?></dd>
             <dt>Services with controls</dt>
-            <dd><?= $next['services'] ? $escape(implode(', ', $next['services'])) : 'None' ?></dd>
+            <dd><?= $services ? $escape(implode(', ', $services)) : 'None' ?></dd>
           </dl>
           <form action="<?= $escape($route . '?tab=settings') ?>" method="post">
             <?= CSRF::hiddenField() ?>
@@ -108,16 +115,15 @@ $bootLabels = [
           <form action="<?= $escape($route . '?tab=settings') ?>" method="post">
             <?= CSRF::hiddenField() ?>
             <fieldset<?= $canSaveSettings ? '' : ' disabled' ?>>
-              <div class="mb-4" style="max-width: 24rem">
-                <label class="form-label" for="systemd-tab-name">Managed tab name</label>
-                <input class="form-control" id="systemd-tab-name" name="title" maxlength="40" placeholder="Managed" value="<?= $escape($settings['title'] ?? '') ?>" aria-describedby="systemd-tab-name-help">
-                <div class="form-text" id="systemd-tab-name-help">Leave blank to use Managed.</div>
+              <div class="mb-4" style="max-width: 28rem">
+                <label class="form-label" for="systemd-new-service">Add service</label>
+                <input class="form-control" id="systemd-new-service" name="new_service" maxlength="255" placeholder="example.service" value="<?= $escape($newService) ?>" aria-describedby="systemd-new-service-help"<?= $canAddServices ? '' : ' disabled' ?>>
+                <div class="form-text" id="systemd-new-service-help"><?= $canAddServices ? 'Enter the name of an installed service, then select Review changes.' : 'Run the plugin installer to enable adding services here.' ?></div>
               </div>
               <fieldset class="mb-3">
                 <legend class="h6">Services with controls</legend>
-                <p class="form-text">Choose from services approved on the host.</p>
                 <?php if (!$hostAllowlist): ?>
-                  <p>No services have been approved. Use the plugin installer to approve services on the host.</p>
+                  <p>No services have been added yet.</p>
                 <?php endif; ?>
                 <?php $option = 0; foreach ($hostAllowlist as $unit => $approved): ?>
                   <?php $id = 'systemd-settings-unit-' . $option++; ?>
@@ -137,7 +143,7 @@ $bootLabels = [
         <?php if ($tab === 'managed' && !$canControl): ?>
           <p class="alert alert-info">Sign in as a RaspAP administrator with monitor mode disabled to manage services or view their logs.</p>
         <?php elseif ($tab === 'managed' && !$allowlist): ?>
-          <p class="alert alert-info">Choose which approved services to control in <a class="alert-link" href="<?= $escape($route . '?tab=settings') ?>">Settings</a>.</p>
+          <p class="alert alert-info">Add services to control in <a class="alert-link" href="<?= $escape($route . '?tab=settings') ?>">Settings</a>.</p>
         <?php endif; ?>
         <form action="<?= $escape($route) ?>" method="get" class="d-flex flex-wrap align-items-end gap-3 mb-3">
           <input type="hidden" name="tab" value="<?= $escape($tab) ?>">
