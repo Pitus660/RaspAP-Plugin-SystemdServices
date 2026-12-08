@@ -13,7 +13,7 @@ View and manage systemd service units from the RaspAP sidebar. The dashboard lis
 Use a native [RaspAP](https://raspap.com/) installation on Raspberry Pi OS or Debian with systemd, PHP 8.1+ with `exec` available, and RaspAP running as `www-data`. Use an authenticated RaspAP session to view services, and an administrator session with monitor mode disabled to change them.
 
 ```bash
-git clone https://github.com/Pitus660/SystemdServices.git
+git clone https://github.com/Pitus660/RaspAP-Plugin-SystemdServices.git SystemdServices
 cd SystemdServices
 sudo bash install.sh
 ```
