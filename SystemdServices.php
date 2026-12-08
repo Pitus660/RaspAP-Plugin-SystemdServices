@@ -58,7 +58,7 @@ final class SystemdServices implements PluginInterface
             $tab = 'managed';
         }
         if (($_SERVER['REQUEST_METHOD'] ?? '') === 'GET' && isset($_GET['journal'])) {
-            $this->renderJournal($systemd, $allowlist, $canControl);
+            $this->renderJournal($systemd, $tab === 'system' ? $hostAllowlist : $allowlist, $canControl, $tab);
             return true;
         }
 
@@ -192,17 +192,19 @@ final class SystemdServices implements PluginInterface
         return $units;
     }
 
-    private function renderJournal(Systemd $systemd, array $allowlist, bool $canControl): void
+    private function renderJournal(Systemd $systemd, array $allowlist, bool $canControl, string $tab): void
     {
         $unit = $_GET['journal'];
         $count = filter_var($_GET['lines'] ?? 100, FILTER_VALIDATE_INT, [
             'options' => ['min_range' => 1, 'max_range' => Systemd::MAX_LOG_ENTRIES],
         ]);
         try {
-            if (!$canControl || !is_string($unit) || $count === false) {
+            if (!$canControl || !in_array($tab, ['managed', 'system'], true) || !is_string($unit) || $count === false) {
                 throw new RuntimeException('This service or log limit is not allowed.');
             }
-            $result = ['entries' => $systemd->journal($unit, $count, $allowlist)];
+            $result = ['entries' => $tab === 'system'
+                ? $systemd->systemJournal($unit, $count, $allowlist)
+                : $systemd->journal($unit, $count, $allowlist)];
         } catch (RuntimeException $exception) {
             $result = ['error' => $exception->getMessage()];
         }

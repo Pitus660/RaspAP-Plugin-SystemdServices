@@ -73,6 +73,10 @@ namespace {
                 '{"__REALTIME_TIMESTAMP":"1700000001000000","PRIORITY":"4","MESSAGE":"Latest message\\ncontinued"}',
             ]];
         }
+        if ($command === ['/usr/bin/sudo', '-n', '/usr/local/libexec/raspap-systemd-services-journal']) {
+            check(in_array($input, ["bravo.service\n", 'worker@disk\x2d0.service' . "\n"], true), 'The log reader must receive only the exact unit over standard input.');
+            return [0, ['{"__REALTIME_TIMESTAMP":"1700000001000000","PRIORITY":"6","MESSAGE":"System journal entry"}']];
+        }
         if (in_array('show', $command, true)) {
             return end($command) === 'alias.service'
                 ? [0, ['Id=bravo.service', 'LoadState=loaded', 'FragmentPath=/usr/lib/systemd/system/bravo.service']]
@@ -124,6 +128,19 @@ namespace {
         }
     }
     check(count($calls) === 4, 'Invalid journal requests must not invoke journalctl.');
+    check($systemd->systemJournal('bravo.service', 1, $approved)[0]['message'] === 'System journal entry', 'The System tab must read logs for a unit outside the host allowlist.');
+    check($systemd->systemJournal('worker@disk\x2d0.service', 1, $approved)[0]['priority'] === 6, 'The System journal must support escaped instance names.');
+    check($systemd->systemJournal('alpha.service', 1, $approved)[0]['priority'] === 4, 'An already authorized service must work with existing journal permissions.');
+    $journalCalls = count($calls);
+    foreach ([['*.service', 1], ['bravo.service', 501], ["bravo.service\nalpha.service", 1]] as [$unit, $limit]) {
+        try {
+            $systemd->systemJournal($unit, $limit, $approved);
+            throw new LogicException('An invalid system journal request was accepted.');
+        } catch (RuntimeException $exception) {
+            check($exception->getMessage() === 'This service or log limit is not allowed.', 'Unexpected system journal validation error.');
+        }
+    }
+    check(count($calls) === $journalCalls, 'Invalid System log requests must be rejected before invoking the host helper.');
     check($systemd->findInstalled('alias') === 'bravo.service', 'Lookup must accept a name without the suffix and use the canonical systemd unit.');
     try {
         $systemd->findInstalled('missing.service');
@@ -163,6 +180,12 @@ namespace {
     $plugin->handlePageAction('/plugin__SystemdServices');
     $updateDenied = ob_get_clean();
     check(str_contains($updateDenied, 'systemd-services-update') && str_contains($updateDenied, 'not authorized'), 'An unauthenticated update must be refused and return a usable response.');
+    $_GET = ['tab' => 'system', 'journal' => 'bravo.service'];
+    $_SERVER['REQUEST_METHOD'] = 'GET';
+    ob_start();
+    $plugin->handlePageAction('/plugin__SystemdServices');
+    $systemJournalDenied = ob_get_clean();
+    check(str_contains($systemJournalDenied, 'systemd-services-journal') && str_contains($systemJournalDenied, 'not allowed'), 'Anonymous requests must not see the System journal.');
 
     $data = [
         'route' => 'plugin__SystemdServices', 'canView' => true, 'canControl' => true, 'message' => null,
@@ -181,7 +204,10 @@ namespace {
     check(str_contains($html, 'status=active&amp;sort=status&amp;direction=desc') && str_contains($html, 'aria-sort="ascending"'), 'Sort links must toggle direction and preserve the selected status.');
     check(str_contains($html, 'name="status"') && str_contains($html, 'value="active" selected'), 'The status filter must reflect the current selection.');
     $system = $plugin->renderTemplate('main', array_replace($data, ['tab' => 'system']));
-    check(str_contains($system, 'Bravo &lt;service&gt;') && !str_contains($system, 'data-journal-unit='), 'The system tab must show inventory without management controls.');
+    check(str_contains($system, 'Bravo &lt;service&gt;') && str_contains($system, 'data-journal-unit="bravo.service"') && str_contains($system, 'data-journal-tab="system"'), 'The System tab must expose the shared log viewer for services outside Managed.');
+    check(!str_contains($system, 'name="operation"'), 'The System log button must not enable service management.');
+    $monitor = $plugin->renderTemplate('main', array_replace($data, ['tab' => 'system', 'canControl' => false]));
+    check(!str_contains($monitor, 'data-journal-unit='), 'Monitor mode must hide System journal controls.');
     $about = $plugin->renderTemplate('main', array_replace($data, ['tab' => 'about', 'versions' => [
         'installed' => '1.0.0', 'latest' => '1.1.0', 'configured' => true, 'available' => true,
     ]]));

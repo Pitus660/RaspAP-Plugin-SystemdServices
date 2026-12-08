@@ -15,4 +15,5 @@ jobs:
       - run: bash -n install.sh
       - run: bash -n libexec/update.sh
       - run: bash -n libexec/service-access.sh
+      - run: bash -n libexec/system-journal.sh
       - run: node --check assets/journal.js

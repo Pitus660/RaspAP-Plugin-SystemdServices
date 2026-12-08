@@ -228,6 +228,7 @@ $bootLabels = [
                       </a>
                     </th>
                   <?php endforeach; ?>
+                  <?php if ($tab === 'system' && $canControl): ?><th scope="col">Logs</th><?php endif; ?>
                 </tr>
               </thead>
               <tbody>
@@ -267,6 +268,8 @@ $bootLabels = [
                           <span class="small text-muted">Read only</span>
                         <?php endif; ?>
                       </td>
+                    <?php elseif ($tab === 'system' && $canControl): ?>
+                      <td><button class="btn btn-outline-secondary btn-sm" type="button" data-bs-toggle="modal" data-bs-target="#systemd-journal-modal" data-journal-unit="<?= $escape($name) ?>" aria-label="Logs for <?= $escape($name) ?>">Logs</button></td>
                     <?php endif; ?>
                   </tr>
                 <?php endforeach; ?>
@@ -292,7 +295,7 @@ $bootLabels = [
   </div>
 </section>
 
-<?php if ($canControl && $tab === 'managed' && $units): ?>
+<?php if ($canControl && in_array($tab, ['managed', 'system'], true) && $units): ?>
   <style>
     #systemd-journal-modal .systemd-log-row { display: grid; grid-template-columns: 10rem 5.5rem minmax(0, 1fr); gap: .75rem; align-items: start; }
     #systemd-journal-modal .systemd-log-message { white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -302,7 +305,7 @@ $bootLabels = [
       #systemd-journal-modal .systemd-log-message { grid-column: 1 / -1; }
     }
   </style>
-  <div class="modal fade" id="systemd-journal-modal" tabindex="-1" aria-labelledby="systemd-journal-title" aria-hidden="true" data-journal-route="<?= $escape($route) ?>">
+  <div class="modal fade" id="systemd-journal-modal" tabindex="-1" aria-labelledby="systemd-journal-title" aria-hidden="true" data-journal-route="<?= $escape($route) ?>" data-journal-tab="<?= $escape($tab) ?>">
     <div class="modal-dialog modal-xl modal-dialog-scrollable">
       <div class="modal-content">
         <div class="modal-header">

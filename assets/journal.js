@@ -78,7 +78,7 @@
         const pending = new AbortController();
         request = pending;
         const url = new URL(modal.dataset.journalRoute, window.location.href);
-        url.search = new URLSearchParams({ journal: unit, lines: lines.value });
+        url.search = new URLSearchParams({ tab: modal.dataset.journalTab, journal: unit, lines: lines.value });
         if (snapshot === undefined) status.textContent = 'Loading logs…';
 
         try {

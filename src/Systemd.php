@@ -22,6 +22,8 @@ final class Systemd
     private const UNIT_NAME = '/\A[a-zA-Z0-9][a-zA-Z0-9_.-]*(?:@[a-zA-Z0-9_][a-zA-Z0-9_.-]*)?\.service\z/';
     private const SYSTEMCTL = '/usr/bin/systemctl';
     private const SERVICE_ACCESS = '/usr/local/libexec/raspap-systemd-services-access';
+    private const SYSTEM_JOURNAL = '/usr/local/libexec/raspap-systemd-services-journal';
+    private const JOURNAL_UNIT_NAME = '~\A(?:[a-zA-Z0-9_.:@-]|\\\\x[0-9a-fA-F]{2})+\.service\z~';
     private Closure $run;
 
     public function __construct(?Closure $run = null)
@@ -163,6 +165,31 @@ final class Systemd
             throw new RuntimeException('Could not read the journal. ' . substr(implode(' ', $lines), 0, 300));
         }
 
+        return self::journalEntries($lines, $count);
+    }
+
+    public function systemJournal(string $unit, int $count, array $hostAllowlist): array
+    {
+        if (strlen($unit) > 255 || !preg_match(self::JOURNAL_UNIT_NAME, $unit)
+            || $count < 1 || $count > self::MAX_LOG_ENTRIES) {
+            throw new RuntimeException('This service or log limit is not allowed.');
+        }
+        if (isset($hostAllowlist[$unit])) {
+            return $this->journal($unit, $count, $hostAllowlist);
+        }
+
+        [$code, $lines] = ($this->run)(5, ['/usr/bin/sudo', '-n', self::SYSTEM_JOURNAL], $unit . "\n");
+        if ($code !== 0) {
+            if (str_starts_with($lines[0] ?? '', 'sudo:')) {
+                throw new RuntimeException('System log access is unavailable. Run the plugin installer to enable it.');
+            }
+            throw new RuntimeException('Could not read the journal. ' . substr(implode(' ', $lines), 0, 300));
+        }
+        return self::journalEntries($lines, $count);
+    }
+
+    private static function journalEntries(array $lines, int $count): array
+    {
         $entries = [];
         foreach (array_slice($lines, -$count) as $line) {
             $entry = json_decode($line, true, 512, JSON_INVALID_UTF8_SUBSTITUTE);

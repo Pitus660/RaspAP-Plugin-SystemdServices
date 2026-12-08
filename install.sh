@@ -12,6 +12,7 @@ settings_dir=/var/lib/raspap-systemd-services
 systemctl_path=/usr/bin/systemctl
 update_helper=/usr/local/libexec/raspap-systemd-services-update
 access_helper=/usr/local/libexec/raspap-systemd-services-access
+journal_helper=/usr/local/libexec/raspap-systemd-services-journal
 webroot=/var/www/html
 allowlist=''
 export LC_ALL=C
@@ -61,6 +62,7 @@ fi
 install -d -o root -g www-data -m 2770 "$settings_dir"
 install -D -o root -g root -m 0755 "$source_dir/libexec/update.sh" "$update_helper"
 install -D -o root -g root -m 0755 "$source_dir/libexec/service-access.sh" "$access_helper"
+install -D -o root -g root -m 0755 "$source_dir/libexec/system-journal.sh" "$journal_helper"
 "$access_helper" --install-allowlist "$allowlist"
 "$update_helper" --install-local "$source_dir"
 install -D -o root -g root -m 0644 "$source_dir/libexec/loader.php" "$plugin_dir/SystemdServices.php"

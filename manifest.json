@@ -1,6 +1,6 @@
 {
   "name": "Systemd Services",
-  "version": "v1.4.0",
+  "version": "v1.5.0",
   "description": "Inspect and manage systemd service units from RaspAP.",
   "author": "Systemd Services contributors",
   "plugin_uri": "https://github.com/Pitus660/RaspAP-Plugin-SystemdServices",
