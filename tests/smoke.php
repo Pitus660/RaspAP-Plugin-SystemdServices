@@ -37,6 +37,7 @@ namespace {
     use RaspAP\Plugins\SystemdServices\Systemd;
     use RaspAP\Plugins\SystemdServices\SystemdServices;
     use RaspAP\Plugins\SystemdServices\PluginSettings;
+    use RaspAP\Plugins\SystemdServices\Updates;
     use RaspAP\UI\Sidebar;
 
     require_once __DIR__ . '/../SystemdServices.php';
@@ -92,6 +93,16 @@ namespace {
     check(Systemd::actionsFor($units['alpha.service']) === ['stop', 'restart', 'disable'], 'Unexpected actions for an active, enabled service.');
     check(Systemd::actionsFor($units['bravo.service']) === ['start', 'enable'], 'Unexpected actions for a failed, disabled service.');
     check(Systemd::actionsFor($units['delta.service']) === [], 'Masked units must not offer start or boot actions.');
+    $filtered = SystemdServices::tableRows($units, 'charlie', 'active', 'service', 'desc', true);
+    check(array_keys($filtered) === ['charlie@main.service'], 'Search and status filtering must combine before sorting.');
+    check(array_key_first(SystemdServices::tableRows($units, '', '', 'service', 'desc', true)) === 'delta.service', 'Service names must sort in descending order.');
+    check(array_key_first(SystemdServices::tableRows($units, '', '', 'status', 'desc', true)) === 'charlie@.service', 'Services must sort by status with a consistent name tie-break.');
+    check(array_key_first(SystemdServices::tableRows($units, '', '', 'startup', 'asc', true)) === 'bravo.service', 'Services must sort by startup state.');
+    check(array_key_first(SystemdServices::tableRows($units, '', '', 'actions', 'desc', true)) === 'alpha.service', 'Managed services must sort by their action count.');
+    check(Updates::result('1.3.0', '1.4.0', 0, [])[0] === 'success', 'An activated newer version must be reported as installed.');
+    check(Updates::result('1.3.0', '1.3.0', 0, ['Unverified result'])[0] === 'warning', 'A zero exit code alone must not indicate success.');
+    check(Updates::result('1.3.0', '1.3.0', 0, ['No newer version is available.'])[0] === 'info', 'An already current version must not be reported as updated.');
+    check(Updates::result('1.3.0', '1.3.0', 1, ['Download failed'])[0] === 'danger', 'A failed update must expose its error.');
 
     $approved = ['alpha.service' => true];
     check($systemd->change('alpha.service', 'disable', $approved)[0] === 0, 'Expected a successful action.');
@@ -146,11 +157,18 @@ namespace {
     $readOnly = ob_get_clean();
     check(str_contains($readOnly, 'sign in to view system services'), 'Anonymous requests must not see the inventory.');
     check(!str_contains($readOnly, 'alpha.service'), 'Anonymous requests must not see submitted unit names.');
+    $_GET = ['tab' => 'about'];
+    $_POST = ['operation' => 'update', 'update_response' => 'fragment'];
+    ob_start();
+    $plugin->handlePageAction('/plugin__SystemdServices');
+    $updateDenied = ob_get_clean();
+    check(str_contains($updateDenied, 'systemd-services-update') && str_contains($updateDenied, 'not authorized'), 'An unauthenticated update must be refused and return a usable response.');
 
     $data = [
         'route' => 'plugin__SystemdServices', 'canView' => true, 'canControl' => true, 'message' => null,
         'error' => null, 'units' => $units, 'allowlist' => $approved, 'query' => '', 'tab' => 'managed',
         'position' => 1, 'pages' => 1, 'count' => count($units),
+        'status' => 'active', 'statuses' => ['active', 'failed'], 'sort' => 'status', 'direction' => 'asc',
         'hostAllowlist' => $approved, 'canSaveSettings' => true, 'canAddServices' => true, 'review' => null, 'newService' => '',
     ];
     $html = $plugin->renderTemplate('main', $data);
@@ -160,6 +178,8 @@ namespace {
     check(!str_contains($html, 'value="bravo.service"'), 'No controls should be rendered for unapproved services.');
     check(str_contains($html, 'data-journal-unit="alpha.service"') && !str_contains($html, 'data-journal-unit="bravo.service"'), 'Only approved services may expose log controls.');
     check(!str_contains($html, '<summary'), 'The row actions must be visible without expanding a menu.');
+    check(str_contains($html, 'status=active&amp;sort=status&amp;direction=desc') && str_contains($html, 'aria-sort="ascending"'), 'Sort links must toggle direction and preserve the selected status.');
+    check(str_contains($html, 'name="status"') && str_contains($html, 'value="active" selected'), 'The status filter must reflect the current selection.');
     $system = $plugin->renderTemplate('main', array_replace($data, ['tab' => 'system']));
     check(str_contains($system, 'Bravo &lt;service&gt;') && !str_contains($system, 'data-journal-unit='), 'The system tab must show inventory without management controls.');
     $about = $plugin->renderTemplate('main', array_replace($data, ['tab' => 'about', 'versions' => [
@@ -169,6 +189,7 @@ namespace {
     check(str_contains($about, 'value="update" class="btn btn-primary">Update plugin'), 'A newer version must enable the update button for administrators.');
     $custom = $plugin->renderTemplate('main', array_replace($data, ['tab' => 'settings']));
     check(str_contains($custom, '>Managed</a>') && str_contains($custom, '>System</a>') && str_contains($custom, '>Settings</a>'), 'The four tabs must keep their fixed labels.');
+    check(strpos($custom, '>Settings</a>') < strpos($custom, '>About</a>'), 'About must be the last tab.');
     check(str_contains($custom, 'name="new_service"') && !str_contains($custom, 'name="title"'), 'Settings must allow adding a service and omit the tab name field.');
     check(str_contains($custom, 'value="review-settings"') && !str_contains($custom, 'value="save-settings"'), 'The first step must only allow review.');
     $review = $plugin->renderTemplate('main', array_replace($data, ['tab' => 'settings', 'review' => ['settings' => $settings, 'addition' => 'bravo.service', 'token' => 'review-token']]));

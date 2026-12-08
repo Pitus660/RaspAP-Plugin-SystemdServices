@@ -23,6 +23,7 @@ final class SystemdServices implements PluginInterface
     private const ROUTE = 'plugin__SystemdServices';
     private const PAGE_SIZE = 30;
     private const SETTINGS_REVIEW = 'systemd_services_settings_review';
+    public const COLUMNS = ['service' => 'Service', 'status' => 'Status', 'startup' => 'Startup', 'actions' => 'Actions'];
 
     public function initialize(Sidebar $sidebar): void
     {
@@ -114,6 +115,10 @@ final class SystemdServices implements PluginInterface
             } elseif ($tab === 'managed') {
                 $message = $this->handleOperation($systemd, $allowlist);
             }
+            if ($tab === 'about' && ($_POST['update_response'] ?? null) === 'fragment') {
+                $this->renderPayload('update', $message ?? ['danger', 'The update request was invalid.']);
+                return true;
+            }
         }
         $versions = $canView && $tab === 'about' ? Updates::info() : null;
         if ($canView && in_array($tab, ['managed', 'system'], true)) {
@@ -128,9 +133,18 @@ final class SystemdServices implements PluginInterface
         if ($tab === 'managed') {
             $units = array_intersect_key($units, $allowlist);
         }
-        $units = array_filter($units, static function (array $unit, string $name) use ($query): bool {
-            return $query === '' || stripos($name, $query) !== false || stripos($unit['description'], $query) !== false;
-        }, ARRAY_FILTER_USE_BOTH);
+        $status = is_string($_GET['status'] ?? null) && preg_match('/\A[a-z][a-z -]{0,31}\z/', $_GET['status']) ? $_GET['status'] : '';
+        $statuses = array_unique(array_column($units, 'active'));
+        if ($status !== '' && !in_array($status, $statuses, true)) {
+            $statuses[] = $status;
+        }
+        natcasesort($statuses);
+        $sort = is_string($_GET['sort'] ?? null) && isset(self::COLUMNS[$_GET['sort']]) ? $_GET['sort'] : 'service';
+        if ($sort === 'actions' && $tab !== 'managed') {
+            $sort = 'service';
+        }
+        $direction = ($_GET['direction'] ?? null) === 'desc' ? 'desc' : 'asc';
+        $units = self::tableRows($units, $query, $status, $sort, $direction, $canControl);
         $count = count($units);
         $pages = max(1, (int) ceil($count / self::PAGE_SIZE));
         $position = filter_var($_GET['p'] ?? 1, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) ?: 1;
@@ -139,7 +153,8 @@ final class SystemdServices implements PluginInterface
 
         echo $this->renderTemplate('main', compact(
             'route', 'canView', 'canControl', 'message', 'error', 'units', 'allowlist',
-            'query', 'tab', 'versions', 'position', 'pages', 'count', 'hostAllowlist', 'canSaveSettings', 'canAddServices', 'newService', 'review'
+            'query', 'status', 'statuses', 'sort', 'direction', 'tab', 'versions', 'position', 'pages', 'count',
+            'hostAllowlist', 'canSaveSettings', 'canAddServices', 'newService', 'review'
         ));
         return true;
     }
@@ -153,6 +168,28 @@ final class SystemdServices implements PluginInterface
         ob_start();
         require __DIR__ . '/templates/main.php';
         return ob_get_clean();
+    }
+
+    public static function tableRows(array $units, string $query, string $status, string $sort, string $direction, bool $canControl): array
+    {
+        $units = array_filter($units, static function (array $unit, string $name) use ($query, $status): bool {
+            return ($status === '' || $unit['active'] === $status)
+                && ($query === '' || stripos($name, $query) !== false || stripos($unit['description'], $query) !== false);
+        }, ARRAY_FILTER_USE_BOTH);
+        $keys = [];
+        foreach ($units as $name => $unit) {
+            $keys[$name] = match ($sort) {
+                'status' => $unit['active'],
+                'startup' => $unit['boot'] ?: 'unknown',
+                'actions' => $canControl ? (string) (count(Systemd::actionsFor($unit)) + 1) : '0',
+                default => $name,
+            };
+        }
+        uksort($units, static function (string $left, string $right) use ($keys, $direction): int {
+            $comparison = strnatcasecmp($keys[$left], $keys[$right]);
+            return $comparison === 0 ? strcmp($left, $right) : ($direction === 'desc' ? -$comparison : $comparison);
+        });
+        return $units;
     }
 
     private function renderJournal(Systemd $systemd, array $allowlist, bool $canControl): void
@@ -169,9 +206,14 @@ final class SystemdServices implements PluginInterface
         } catch (RuntimeException $exception) {
             $result = ['error' => $exception->getMessage()];
         }
+        $this->renderPayload('journal', $result);
+    }
+
+    private function renderPayload(string $name, array $data): void
+    {
         // The RaspAP front controller owns the response. A template carries the payload without executable markup.
-        echo '<template id="systemd-services-journal">', htmlspecialchars(
-            json_encode($result, JSON_INVALID_UTF8_SUBSTITUTE), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'
+        echo '<template id="systemd-services-', $name, '">', htmlspecialchars(
+            json_encode($data, JSON_INVALID_UTF8_SUBSTITUTE), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'
         ), '</template>';
     }
 

@@ -1,6 +1,7 @@
 <?php
 
 use RaspAP\Plugins\SystemdServices\Systemd;
+use RaspAP\Plugins\SystemdServices\SystemdServices;
 use RaspAP\Plugins\SystemdServices\Updates;
 use RaspAP\Tokens\CSRF;
 
@@ -10,8 +11,10 @@ if (!isset($route, $canView, $canControl, $units)) {
 }
 
 $escape = static fn (string $value): string => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-$pageUrl = static function (int $number) use ($route, $query, $tab): string {
-    return $route . '?' . http_build_query(['tab' => $tab, 'q' => $query, 'p' => $number]);
+$pageUrl = static function (int $number, array $overrides = []) use ($route, $query, $tab, $status, $sort, $direction): string {
+    return $route . '?' . http_build_query(array_replace([
+        'tab' => $tab, 'q' => $query, 'status' => $status, 'sort' => $sort, 'direction' => $direction, 'p' => $number,
+    ], $overrides));
 };
 $statusColors = [
     'active' => 'success',
@@ -43,7 +46,7 @@ $bootLabels = [
       <p class="mb-0">Enable RaspAP authentication and sign in to view system services.</p>
     <?php else: ?>
       <nav class="nav nav-tabs mb-3" aria-label="Systemd Services">
-        <?php foreach (['managed' => 'Managed', 'system' => 'System', 'about' => 'About', 'settings' => 'Settings'] as $name => $label): ?>
+        <?php foreach (['managed' => 'Managed', 'system' => 'System', 'settings' => 'Settings', 'about' => 'About'] as $name => $label): ?>
           <a class="nav-link<?= $tab === $name ? ' active' : '' ?>"<?= $tab === $name ? ' aria-current="page"' : '' ?> href="<?= $escape($route . '?tab=' . $name) ?>"><?= $escape($label) ?></a>
         <?php endforeach; ?>
       </nav>
@@ -74,10 +77,46 @@ $bootLabels = [
         <?php if (!$versions['configured']): ?>
           <p>Run the plugin installer on the host to enable updates from this page.</p>
         <?php endif; ?>
-        <form action="<?= $escape($route . '?tab=about') ?>" method="post">
+        <form id="systemd-plugin-update" action="<?= $escape($route . '?tab=about') ?>" method="post">
           <?= CSRF::hiddenField() ?>
           <button type="submit" name="operation" value="update" class="btn btn-primary"<?= $canControl && $versions['configured'] && $versions['available'] ? '' : ' disabled' ?>>Update plugin</button>
         </form>
+        <div id="systemd-plugin-update-status" class="mt-3" role="status" hidden></div>
+        <script>
+          (() => {
+            const form = document.getElementById('systemd-plugin-update');
+            const button = form.querySelector('button');
+            const status = document.getElementById('systemd-plugin-update-status');
+            form.addEventListener('submit', async event => {
+              event.preventDefault();
+              if (button.disabled) return;
+              button.disabled = true;
+              const body = new FormData(form);
+              body.set('operation', 'update');
+              body.set('update_response', 'fragment');
+              status.hidden = false;
+              status.className = 'alert alert-info mt-3';
+              status.textContent = 'Installing the update…';
+              try {
+                const response = await fetch(form.action, { method: 'POST', body });
+                const html = new DOMParser().parseFromString(await response.text(), 'text/html');
+                const payload = html.getElementById('systemd-services-update');
+                if (!response.ok || !payload) throw new Error('Could not verify the update. Refresh About to check the installed version.');
+                const [level, message, details] = JSON.parse(payload.content.textContent);
+                status.className = `alert alert-${level} mt-3`;
+                status.textContent = details ? `${message} ${details}` : message;
+                if (level === 'success') {
+                  window.location.assign(form.action);
+                  return;
+                }
+              } catch (error) {
+                status.className = 'alert alert-danger mt-3';
+                status.textContent = error.message || 'Could not verify the update.';
+              }
+              button.disabled = false;
+            });
+          })();
+        </script>
       <?php elseif ($tab === 'settings'): ?>
         <?php if (!$canSaveSettings): ?>
           <p class="alert alert-info"><?= $canControl ? 'Run the plugin installer to enable saving settings.' : 'Only an administrator can edit settings.' ?></p>
@@ -147,13 +186,24 @@ $bootLabels = [
         <?php endif; ?>
         <form action="<?= $escape($route) ?>" method="get" class="d-flex flex-wrap align-items-end gap-3 mb-3">
           <input type="hidden" name="tab" value="<?= $escape($tab) ?>">
+          <input type="hidden" name="sort" value="<?= $escape($sort) ?>">
+          <input type="hidden" name="direction" value="<?= $escape($direction) ?>">
           <div>
             <label for="systemd-services-query" class="form-label">Search services</label>
             <input id="systemd-services-query" type="search" class="form-control" name="q" value="<?= $escape($query) ?>" maxlength="120">
           </div>
+          <div>
+            <label for="systemd-services-status" class="form-label">Status</label>
+            <select id="systemd-services-status" name="status" class="form-select">
+              <option value="">All statuses</option>
+              <?php foreach ($statuses as $state): ?>
+                <option value="<?= $escape($state) ?>"<?= $state === $status ? ' selected' : '' ?>><?= $escape(ucfirst($state)) ?></option>
+              <?php endforeach; ?>
+            </select>
+          </div>
           <button type="submit" class="btn btn-outline-primary">Filter</button>
-          <?php if ($query !== ''): ?>
-            <a class="btn btn-link" href="<?= $escape($route . '?tab=' . $tab) ?>">Clear</a>
+          <?php if ($query !== '' || $status !== ''): ?>
+            <a class="btn btn-link" href="<?= $escape($pageUrl(1, ['q' => '', 'status' => ''])) ?>">Clear</a>
           <?php endif; ?>
         </form>
 
@@ -164,10 +214,20 @@ $bootLabels = [
             <table class="table align-middle mb-0">
               <thead>
                 <tr>
-                  <th scope="col">Service</th>
-                  <th scope="col">Status</th>
-                  <th scope="col">Startup</th>
-                  <?php if ($tab === 'managed'): ?><th scope="col">Actions</th><?php endif; ?>
+                  <?php foreach (SystemdServices::COLUMNS as $column => $label): ?>
+                    <?php if ($column === 'actions' && $tab !== 'managed') continue; ?>
+                    <?php
+                    $current = $sort === $column;
+                    $nextDirection = $current && $direction === 'asc' ? 'desc' : 'asc';
+                    $indicator = $current ? ($direction === 'asc' ? 'up' : 'down') : null;
+                    $sortLabel = $column === 'actions' ? 'Sort by number of available actions' : 'Sort by ' . $label;
+                    ?>
+                    <th scope="col"<?= $current ? ' aria-sort="' . ($direction === 'asc' ? 'ascending' : 'descending') . '"' : '' ?>>
+                      <a class="text-decoration-none text-nowrap" href="<?= $escape($pageUrl(1, ['sort' => $column, 'direction' => $nextDirection])) ?>" title="<?= $escape($sortLabel) ?>">
+                        <?= $escape($label) ?><i class="fas fa-sort<?= $indicator === null ? '' : '-' . $indicator ?> ms-1" aria-hidden="true"></i>
+                      </a>
+                    </th>
+                  <?php endforeach; ?>
                 </tr>
               </thead>
               <tbody>
