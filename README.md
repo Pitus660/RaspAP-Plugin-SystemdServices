@@ -3,7 +3,7 @@
 View and manage systemd service units from the RaspAP sidebar.
 
 - **Managed** shows selected services with their available actions and **Logs** in the same row. The log viewer shows local time, severity and message, supports filtering the latest 1–500 entries and can refresh every three seconds.
-- **System** shows all installed and loaded services, including stopped and failed units. Use **Logs** to open the journal viewer for any of those services without adding it to **Managed**.
+- **System** shows installed and loaded services outside **Managed**, including stopped and failed units. Use **Logs** to open the journal viewer for any of those services.
 - **Settings** adds installed services by name and selects which services appear under **Managed**. Changes take effect after you review the selection and acknowledge the warning.
 - **About** shows the GitHub repository, the installed version, and the version on the repository’s `main` branch. **Update plugin** installs a newer version on the Pi and reloads the page after the new version is active.
 

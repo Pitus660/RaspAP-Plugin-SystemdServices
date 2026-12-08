@@ -203,8 +203,16 @@ namespace {
     check(!str_contains($html, '<summary'), 'The row actions must be visible without expanding a menu.');
     check(str_contains($html, 'status=active&amp;sort=status&amp;direction=desc') && str_contains($html, 'aria-sort="ascending"'), 'Sort links must toggle direction and preserve the selected status.');
     check(str_contains($html, 'name="status"') && str_contains($html, 'value="active" selected'), 'The status filter must reflect the current selection.');
-    $system = $plugin->renderTemplate('main', array_replace($data, ['tab' => 'system']));
+    $hostApproved = $approved + ['bravo.service' => true];
+    $selected = PluginSettings::selected($settings, $hostApproved);
+    $systemUnits = SystemdServices::tabInventory($units, $selected, 'system');
+    $managedUnits = SystemdServices::tabInventory($units, $selected, 'managed');
+    check(array_keys($managedUnits) === ['alpha.service'], 'Managed must contain just the selected services.');
+    check(!isset($systemUnits['alpha.service']) && isset($systemUnits['bravo.service']), 'System must exclude selected services and include deselected host-approved services.');
+    check(array_keys(SystemdServices::tableRows($systemUnits, '', 'active', 'service', 'asc', true)) === ['charlie@main.service'], 'Filtering System by status must not show a matching managed service.');
+    $system = $plugin->renderTemplate('main', array_replace($data, ['tab' => 'system', 'units' => $systemUnits]));
     check(str_contains($system, 'Bravo &lt;service&gt;') && str_contains($system, 'data-journal-unit="bravo.service"') && str_contains($system, 'data-journal-tab="system"'), 'The System tab must expose the shared log viewer for services outside Managed.');
+    check(!str_contains($system, 'alpha.service'), 'Managed services must stay out of the System table.');
     check(!str_contains($system, 'name="operation"'), 'The System log button must not enable service management.');
     $monitor = $plugin->renderTemplate('main', array_replace($data, ['tab' => 'system', 'canControl' => false]));
     check(!str_contains($monitor, 'data-journal-unit='), 'Monitor mode must hide System journal controls.');

@@ -130,9 +130,7 @@ final class SystemdServices implements PluginInterface
         }
 
         $query = is_string($_GET['q'] ?? null) ? trim(substr($_GET['q'], 0, 120)) : '';
-        if ($tab === 'managed') {
-            $units = array_intersect_key($units, $allowlist);
-        }
+        $units = self::tabInventory($units, $allowlist, $tab);
         $status = is_string($_GET['status'] ?? null) && preg_match('/\A[a-z][a-z -]{0,31}\z/', $_GET['status']) ? $_GET['status'] : '';
         $statuses = array_unique(array_column($units, 'active'));
         if ($status !== '' && !in_array($status, $statuses, true)) {
@@ -168,6 +166,15 @@ final class SystemdServices implements PluginInterface
         ob_start();
         require __DIR__ . '/templates/main.php';
         return ob_get_clean();
+    }
+
+    public static function tabInventory(array $units, array $managed, string $tab): array
+    {
+        return match ($tab) {
+            'managed' => array_intersect_key($units, $managed),
+            'system' => array_diff_key($units, $managed),
+            default => [],
+        };
     }
 
     public static function tableRows(array $units, string $query, string $status, string $sort, string $direction, bool $canControl): array
