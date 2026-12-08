@@ -1,6 +1,7 @@
 <?php
 
 use RaspAP\Plugins\SystemdServices\Systemd;
+use RaspAP\Plugins\SystemdServices\Updates;
 use RaspAP\Tokens\CSRF;
 
 if (!isset($route, $canView, $canControl, $units)) {
@@ -9,8 +10,8 @@ if (!isset($route, $canView, $canControl, $units)) {
 }
 
 $escape = static fn (string $value): string => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-$pageUrl = static function (int $number) use ($route, $query, $managedOnly): string {
-    return $route . '?' . http_build_query(['q' => $query, 'managed' => $managedOnly ? '1' : '0', 'p' => $number]);
+$pageUrl = static function (int $number) use ($route, $query, $tab): string {
+    return $route . '?' . http_build_query(['tab' => $tab, 'q' => $query, 'p' => $number]);
 };
 $statusColors = [
     'active' => 'success',
@@ -41,11 +42,11 @@ $bootLabels = [
     <?php if (!$canView): ?>
       <p class="mb-0">Enable RaspAP authentication and sign in to view system services.</p>
     <?php else: ?>
-      <?php if (!$canControl): ?>
-        <p class="alert alert-info">Read-only access. Sign in as a RaspAP administrator with monitor mode disabled to change services.</p>
-      <?php elseif (!$allowlist): ?>
-        <p class="alert alert-info">To manage services, add them to the host allowlist using the plugin installer.</p>
-      <?php endif; ?>
+      <nav class="nav nav-tabs mb-3" aria-label="Systemd Services">
+        <?php foreach (['managed' => 'Managed services', 'system' => 'System services', 'about' => 'About'] as $name => $label): ?>
+          <a class="nav-link<?= $tab === $name ? ' active' : '' ?>"<?= $tab === $name ? ' aria-current="page"' : '' ?> href="<?= $escape($route . '?tab=' . $name) ?>"><?= $escape($label) ?></a>
+        <?php endforeach; ?>
+      </nav>
       <?php if ($message !== null): ?>
         <div class="alert alert-<?= $escape($message[0]) ?>" role="status">
           <?= $escape($message[1]) ?>
@@ -54,21 +55,46 @@ $bootLabels = [
           <?php endif; ?>
         </div>
       <?php endif; ?>
-      <?php if ($error !== null): ?>
+      <?php if ($tab === 'about'): ?>
+        <dl class="row">
+          <dt class="col-sm-4">Repository</dt>
+          <dd class="col-sm-8 text-break"><a href="<?= $escape(Updates::REPOSITORY) ?>">Pitus660/RaspAP-Plugin-SystemdServices</a></dd>
+          <dt class="col-sm-4">Installed version</dt>
+          <dd class="col-sm-8"><?= $escape($versions['installed'] ?? 'Unknown') ?></dd>
+          <dt class="col-sm-4">Repository version</dt>
+          <dd class="col-sm-8"><?= $escape($versions['latest'] ?? 'Unavailable') ?></dd>
+        </dl>
+        <?php if ($versions['latest'] === null): ?>
+          <p>Could not check the repository version. Refresh to try again.</p>
+        <?php elseif ($versions['available']): ?>
+          <p>A newer version is available.</p>
+        <?php elseif ($versions['installed'] === $versions['latest']): ?>
+          <p>You are up to date.</p>
+        <?php endif; ?>
+        <?php if (!$versions['configured']): ?>
+          <p>Run the plugin installer on the host to enable updates from this page.</p>
+        <?php endif; ?>
+        <form action="<?= $escape($route . '?tab=about') ?>" method="post">
+          <?= CSRF::hiddenField() ?>
+          <button type="submit" name="operation" value="update" class="btn btn-primary"<?= $canControl && $versions['configured'] && $versions['available'] ? '' : ' disabled' ?>>Update plugin</button>
+        </form>
+      <?php elseif ($error !== null): ?>
         <p class="alert alert-danger mb-0" role="alert"><?= $escape($error) ?></p>
       <?php else: ?>
+        <?php if ($tab === 'managed' && !$canControl): ?>
+          <p class="alert alert-info">Sign in as a RaspAP administrator with monitor mode disabled to manage services or view their logs.</p>
+        <?php elseif ($tab === 'managed' && !$allowlist): ?>
+          <p class="alert alert-info">To manage services, add them to the host allowlist using the plugin installer.</p>
+        <?php endif; ?>
         <form action="<?= $escape($route) ?>" method="get" class="d-flex flex-wrap align-items-end gap-3 mb-3">
+          <input type="hidden" name="tab" value="<?= $escape($tab) ?>">
           <div>
             <label for="systemd-services-query" class="form-label">Search services</label>
             <input id="systemd-services-query" type="search" class="form-control" name="q" value="<?= $escape($query) ?>" maxlength="120">
           </div>
-          <div class="form-check mb-2">
-            <input class="form-check-input" type="checkbox" id="systemd-services-managed" name="managed" value="1"<?= $managedOnly ? ' checked' : '' ?>>
-            <label class="form-check-label" for="systemd-services-managed">Managed only</label>
-          </div>
           <button type="submit" class="btn btn-outline-primary">Filter</button>
-          <?php if ($query !== '' || $managedOnly): ?>
-            <a class="btn btn-link" href="<?= $escape($route) ?>">Clear</a>
+          <?php if ($query !== ''): ?>
+            <a class="btn btn-link" href="<?= $escape($route . '?tab=' . $tab) ?>">Clear</a>
           <?php endif; ?>
         </form>
 
@@ -82,14 +108,14 @@ $bootLabels = [
                   <th scope="col">Service</th>
                   <th scope="col">Status</th>
                   <th scope="col">Startup</th>
-                  <th scope="col">Actions</th>
+                  <?php if ($tab === 'managed'): ?><th scope="col">Actions</th><?php endif; ?>
                 </tr>
               </thead>
               <tbody>
                 <?php foreach ($units as $name => $unit): ?>
                   <?php
                   $managed = isset($allowlist[$name]);
-                  $actions = $canControl && $managed ? Systemd::actionsFor($unit) : [];
+                  $actions = $tab === 'managed' && $canControl && $managed ? Systemd::actionsFor($unit) : [];
                   ?>
                   <tr>
                     <th scope="row" class="fw-normal text-break">
@@ -105,7 +131,10 @@ $bootLabels = [
                       <?php endif; ?>
                     </td>
                     <td><?= $escape($bootLabels[$unit['boot']] ?? ucfirst($unit['boot'] ?: 'Unknown')) ?></td>
-                    <td>
+                    <?php if ($tab === 'managed'): ?><td>
+                      <?php if ($canControl && $managed): ?>
+                        <button class="btn btn-outline-secondary btn-sm mb-1" type="button" data-bs-toggle="modal" data-bs-target="#systemd-journal-modal" data-journal-unit="<?= $escape($name) ?>" aria-label="Logs for <?= $escape($name) ?>">Logs</button>
+                      <?php endif; ?>
                       <?php if ($actions): ?>
                         <details>
                           <summary class="text-primary" aria-label="Actions for <?= $escape($name) ?>">Manage</summary>
@@ -122,7 +151,7 @@ $bootLabels = [
                       <?php else: ?>
                         <span class="small text-muted"><?= $managed && $canControl ? 'No actions available' : 'Read only' ?></span>
                       <?php endif; ?>
-                    </td>
+                    </td><?php endif; ?>
                   </tr>
                 <?php endforeach; ?>
               </tbody>
@@ -146,3 +175,32 @@ $bootLabels = [
     <?php endif; ?>
   </div>
 </section>
+
+<?php if ($canControl && $tab === 'managed' && $units): ?>
+  <div class="modal fade" id="systemd-journal-modal" tabindex="-1" aria-labelledby="systemd-journal-title" aria-hidden="true" data-journal-route="<?= $escape($route) ?>">
+    <div class="modal-dialog modal-xl modal-dialog-scrollable">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h2 class="modal-title h5 text-break" id="systemd-journal-title">Service logs</h2>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <form id="systemd-journal-controls" class="d-flex flex-wrap align-items-end gap-3 mb-3">
+            <div>
+              <label class="form-label" for="systemd-journal-lines">Latest entries</label>
+              <input class="form-control" id="systemd-journal-lines" type="number" min="1" max="<?= Systemd::MAX_LOG_ENTRIES ?>" value="100" required>
+            </div>
+            <button type="submit" class="btn btn-outline-primary">Refresh logs</button>
+            <div class="form-check form-switch mb-2">
+              <input class="form-check-input" id="systemd-journal-live" type="checkbox" role="switch">
+              <label class="form-check-label" for="systemd-journal-live">Live refresh</label>
+            </div>
+          </form>
+          <p class="small text-muted" id="systemd-journal-status" role="status"></p>
+          <pre class="border rounded p-3 text-wrap text-break overflow-auto" style="max-height: 55vh" id="systemd-journal-output" tabindex="0" aria-label="Log entries"></pre>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script><?php require __DIR__ . '/../assets/journal.js'; ?></script>
+<?php endif; ?>

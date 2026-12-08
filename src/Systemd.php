@@ -9,6 +9,7 @@ use RuntimeException;
 
 final class Systemd
 {
+    public const MAX_LOG_ENTRIES = 500;
     public const OPERATIONS = [
         'start' => 'Start',
         'stop' => 'Stop',
@@ -24,14 +25,17 @@ final class Systemd
 
     public function __construct(?Closure $run = null)
     {
-        $this->run = $run ?? static function (int $timeout, array $arguments): array {
-            if (!is_callable('exec')) {
-                return [126, ['The PHP exec function is disabled.']];
-            }
-            $command = array_merge(['/usr/bin/timeout', '--kill-after=1s', "{$timeout}s"], $arguments);
-            exec('LC_ALL=C SYSTEMD_COLORS=0 ' . implode(' ', array_map('escapeshellarg', $command)) . ' 2>&1', $output, $code);
-            return [$code, $output];
-        };
+        $this->run = $run ?? self::runCommand(...);
+    }
+
+    public static function runCommand(int $timeout, array $arguments): array
+    {
+        if (!is_callable('exec')) {
+            return [126, ['The PHP exec function is disabled.']];
+        }
+        $command = array_merge(['/usr/bin/timeout', '--kill-after=1s', "{$timeout}s"], $arguments);
+        exec('LC_ALL=C SYSTEMD_COLORS=0 ' . implode(' ', array_map('escapeshellarg', $command)) . ' 2>&1', $output, $code);
+        return [$code, $output];
     }
 
     public function inventory(): array
@@ -85,6 +89,34 @@ final class Systemd
         return ($this->run)(12, [
             '/usr/bin/sudo', '-n', self::SYSTEMCTL, '--system', '--no-ask-password', '--no-pager', $operation, '--', $unit,
         ]);
+    }
+
+    public function journal(string $unit, int $count, array $allowlist): string
+    {
+        if (!isset($allowlist[$unit]) || !preg_match(self::UNIT_NAME, $unit)
+            || $count < 1 || $count > self::MAX_LOG_ENTRIES) {
+            throw new RuntimeException('This service or log limit is not allowed.');
+        }
+
+        [$code, $lines] = ($this->run)(5, [
+            '/usr/bin/sudo', '-n', '/usr/bin/journalctl', '--no-pager', '--quiet', '--output=json',
+            '--output-fields=MESSAGE', '--lines=' . self::MAX_LOG_ENTRIES, '--unit', $unit,
+        ]);
+        if ($code !== 0) {
+            throw new RuntimeException('Could not read the journal. ' . substr(implode(' ', $lines), 0, 300));
+        }
+
+        $entries = [];
+        foreach (array_slice($lines, -$count) as $line) {
+            $entry = json_decode($line, true, 512, JSON_INVALID_UTF8_SUBSTITUTE);
+            if (!is_array($entry)) {
+                continue;
+            }
+            $timestamp = (int) ($entry['__REALTIME_TIMESTAMP'] ?? 0);
+            $message = is_string($entry['MESSAGE'] ?? null) ? $entry['MESSAGE'] : '[Non-text or oversized journal entry]';
+            $entries[] = gmdate('Y-m-d H:i:s', intdiv($timestamp, 1000000)) . ' UTC  ' . $message;
+        }
+        return implode("\n", $entries);
     }
 
     public static function actionsFor(array $unit): array

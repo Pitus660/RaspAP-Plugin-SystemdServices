@@ -16,6 +16,7 @@ if (!interface_exists(PluginInterface::class)) {
 }
 
 require_once __DIR__ . '/src/Systemd.php';
+require_once __DIR__ . '/src/Updates.php';
 
 final class SystemdServices implements PluginInterface
 {
@@ -44,11 +45,26 @@ final class SystemdServices implements PluginInterface
         $error = null;
         $units = [];
         $allowlist = $canView ? $systemd->allowlist() : [];
+        $tab = $_GET['tab'] ?? 'managed';
+        if (!in_array($tab, ['managed', 'system', 'about'], true)) {
+            $tab = 'managed';
+        }
+        if (($_SERVER['REQUEST_METHOD'] ?? '') === 'GET' && isset($_GET['journal'])) {
+            $this->renderJournal($systemd, $allowlist, $canControl);
+            return true;
+        }
 
         if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
-            $message = $this->handleOperation($systemd, $allowlist, $canControl);
+            if (!$canControl || !is_string($_POST['csrf_token'] ?? null) || !CSRF::verify()) {
+                $message = ['danger', 'The action was not authorized.'];
+            } elseif ($tab === 'about' && ($_POST['operation'] ?? null) === 'update') {
+                $message = Updates::install();
+            } elseif ($tab === 'managed') {
+                $message = $this->handleOperation($systemd, $allowlist);
+            }
         }
-        if ($canView) {
+        $versions = $canView && $tab === 'about' ? Updates::info() : null;
+        if ($canView && $tab !== 'about') {
             try {
                 $units = $systemd->inventory();
             } catch (RuntimeException $exception) {
@@ -57,7 +73,7 @@ final class SystemdServices implements PluginInterface
         }
 
         $query = is_string($_GET['q'] ?? null) ? trim(substr($_GET['q'], 0, 120)) : '';
-        $managedOnly = ($_GET['managed'] ?? null) === '1';
+        $managedOnly = $tab === 'managed';
         $units = array_filter($units, static function (array $unit, string $name) use ($query, $managedOnly, $allowlist): bool {
             return (!$managedOnly || isset($allowlist[$name]))
                 && ($query === '' || stripos($name, $query) !== false || stripos($unit['description'], $query) !== false);
@@ -70,7 +86,7 @@ final class SystemdServices implements PluginInterface
 
         echo $this->renderTemplate('main', compact(
             'route', 'canView', 'canControl', 'message', 'error', 'units', 'allowlist',
-            'query', 'managedOnly', 'position', 'pages', 'count'
+            'query', 'tab', 'versions', 'position', 'pages', 'count'
         ));
         return true;
     }
@@ -86,12 +102,28 @@ final class SystemdServices implements PluginInterface
         return ob_get_clean();
     }
 
-    private function handleOperation(Systemd $systemd, array $allowlist, bool $canControl): array
+    private function renderJournal(Systemd $systemd, array $allowlist, bool $canControl): void
     {
-        if (!$canControl || !is_string($_POST['csrf_token'] ?? null) || !CSRF::verify()) {
-            return ['danger', 'The service action was not authorized.'];
+        $unit = $_GET['journal'];
+        $count = filter_var($_GET['lines'] ?? 100, FILTER_VALIDATE_INT, [
+            'options' => ['min_range' => 1, 'max_range' => Systemd::MAX_LOG_ENTRIES],
+        ]);
+        try {
+            if (!$canControl || !is_string($unit) || $count === false) {
+                throw new RuntimeException('This service or log limit is not allowed.');
+            }
+            $result = ['logs' => $systemd->journal($unit, $count, $allowlist)];
+        } catch (RuntimeException $exception) {
+            $result = ['error' => $exception->getMessage()];
         }
+        // The RaspAP front controller owns the response. A template carries the payload without executable markup.
+        echo '<template id="systemd-services-journal">', htmlspecialchars(
+            json_encode($result, JSON_INVALID_UTF8_SUBSTITUTE), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'
+        ), '</template>';
+    }
 
+    private function handleOperation(Systemd $systemd, array $allowlist): array
+    {
         $unit = $_POST['unit'] ?? null;
         $operation = $_POST['operation'] ?? null;
         if (!is_string($unit) || !is_string($operation) || !isset($allowlist[$unit], Systemd::OPERATIONS[$operation])) {

@@ -1,6 +1,10 @@
 # Systemd Services for RaspAP
 
-View and manage systemd service units from the RaspAP sidebar. The dashboard lists installed and loaded services, including stopped and failed units. Search by unit name or description, or select **Managed only** to show units you can control.
+View and manage systemd service units from the RaspAP sidebar.
+
+- **Managed services** shows services on the host allowlist, along with controls and a **Logs** button. Choose the latest 1–500 journal entries and optionally refresh the view every three seconds while the modal is open.
+- **System services** shows all installed and loaded services, including stopped and failed units. Search by unit name or description.
+- **About** shows the GitHub repository, the installed version, and the version on the repository’s `main` branch. Use **Update plugin** when a newer version is available.
 
 | Control | Effect |
 | --- | --- |
@@ -10,7 +14,7 @@ View and manage systemd service units from the RaspAP sidebar. The dashboard lis
 
 ## Install
 
-Use a native [RaspAP](https://raspap.com/) installation on Raspberry Pi OS or Debian with systemd, PHP 8.1+ with `exec` available, and RaspAP running as `www-data`. Use an authenticated RaspAP session to view services, and an administrator session with monitor mode disabled to change them.
+Use a native [RaspAP](https://raspap.com/) installation on Raspberry Pi OS or Debian with systemd, Git, curl, PHP 8.1+ with `exec` available, and RaspAP running as `www-data`. Use an authenticated RaspAP session to view services. Service controls, journal access and updates require a RaspAP administrator session with monitor mode disabled. Clone the source outside the RaspAP web root.
 
 ```bash
 git clone https://github.com/Pitus660/RaspAP-Plugin-SystemdServices.git SystemdServices
@@ -26,13 +30,17 @@ Refresh RaspAP and open **Systemd Services**. The first install starts in read-o
 2. Copy `config/units.example` to a file outside the RaspAP web root. Add one unit name per line, such as `example.service` or `example-worker@main.service`, replacing these examples with units on your host.
 3. Apply the list with `sudo bash install.sh --allowlist /path/to/units.txt`. Refresh the dashboard and select **Manage** beside an allowed unit.
 
-The installer stores the list at `/etc/raspap-systemd-services/units.allowlist` and writes exact `systemctl` permissions to `/etc/sudoers.d/091_raspap_systemd_services`. Use canonical names for trusted system services. Changes to a unit can affect its dependencies, so review what a service controls before allowing it. Run the installer again with an updated list to add or remove permissions. A run without `--allowlist` keeps the installed list. An empty list returns all units to read-only.
+The installer stores the list at `/etc/raspap-systemd-services/units.allowlist` and writes exact `systemctl` and `journalctl` permissions to `/etc/sudoers.d/091_raspap_systemd_services`. Use canonical names for trusted system services. Changes to a unit can affect its dependencies, so review what a service controls before allowing it. Run the installer again with an updated list to add or remove permissions. A run without `--allowlist` keeps the installed list. An empty list returns all units to read-only.
 
 The **Startup** column reports the unit-file state from systemd. Static and masked units have limited or unavailable controls. Automatic activation through dependencies, timers or sockets can still occur after a unit is disabled.
 
 ### Update or remove
 
-Pull updates in the original clone and run `sudo bash install.sh` again. To remove the plugin, remove the dedicated sudoers file, allowlist and installed `plugins/SystemdServices` directory. Removing the plugin does not change any service's current state or startup settings.
+For the first upgrade from 1.0, run `git pull` and `sudo bash install.sh` from the clone. This installs the journal permissions and the update helper. Subsequent plugin updates are available from **About** when the Pi can reach GitHub.
+
+The updater stages only the plugin runtime files and switches the active version after the copy completes. The host allowlist and existing service state are retained. Run the installer again to refresh the root-owned helper and sudoers rules when a release requires it.
+
+To remove the plugin, remove the dedicated sudoers file, the `/etc/raspap-systemd-services` allowlist directory, the installed `plugins/SystemdServices` directory, `/usr/local/libexec/raspap-systemd-services-update`, and the staged runtimes under `/usr/local/share/raspap-systemd-services`.
 
 ## Development
 
